@@ -301,6 +301,30 @@
   .td-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--border); }
   .td-table td { padding: 7px 6px; border-bottom: 1px solid var(--border-light); vertical-align: top; }
   .td-table .num { text-align: right; white-space: nowrap; }
+/* v2.4.0 Holiday watch, used by the popup, the dashboard and (copied) the live dashboard */
+.hol-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+.hol-head h2 { margin: 0 0 4px; }
+.hol-actions { gap: 6px; flex-wrap: wrap; }
+.hol-group { margin: 14px 0 20px; }
+.hol-group h3 { margin: 0 0 6px; font-size: 15px; }
+.hol-picks { margin: 0 0 10px; padding-left: 20px; }
+.hol-picks li { margin: 2px 0; }
+.hol-scroll { overflow-x: auto; }
+.hol-grid { border-collapse: collapse; font-size: 13px; min-width: 760px; width: 100%; }
+.hol-grid th, .hol-grid td { border: 1px solid rgba(127,127,127,.25); padding: 6px 6px; text-align: center; vertical-align: middle; }
+.hol-grid thead th { font-weight: 600; white-space: nowrap; }
+.hol-grid tbody th { text-align: left; font-weight: 600; min-width: 190px; text-transform: none; letter-spacing: normal; font-size: 13px; }
+.hol-grid tbody th a { color: inherit; }
+.hol-grid tbody th small { display: block; font-weight: 400; opacity: .7; font-size: 11px; }
+.hol-grid td a { text-decoration: none; font-weight: 600; color: inherit; }
+.hol-grid td .hol-ct { display: block; font-size: 10px; font-weight: 400; opacity: .75; text-decoration: underline; }
+.hol-ok { background: rgba(127,127,127,.06); }
+.hol-best { background: rgba(34,160,90,.20); outline: 2px solid rgba(34,160,90,.65); outline-offset: -2px; }
+.hol-na { opacity: .45; }
+.hol-past { opacity: .35; }
+.hol-bf { display: inline-block; margin-left: 4px; font-size: 9px; padding: 0 3px; border-radius: 3px; background: rgba(214,140,20,.25); }
+
+#holiday-live.hidden{display:none}
 </style>
 </head>
 <body>
@@ -340,6 +364,9 @@
     <button id="compare-bar-open">Compare</button>
     <button id="compare-bar-clear">Clear</button>
   </div>
+
+  <!-- v2.4.0 Holiday watch, drawn from holiday.json (published by the main computer) -->
+  <section class="td-section hidden" id="holiday-live"></section>
 
   <div class="tab-panel" data-panel="today">
     <section class="td-section">
@@ -1198,8 +1225,59 @@
       if (b) { todayWeek = Number(b.dataset.week) || 0; renderToday(); }
     });
 
+
+    // v2.4.0 Holiday watch. renderHolidayHtml below is an exact copy of the one in holiday.js
+    // (tests/test_holiday_parity.js fails if they drift apart).
+    // HOLIDAY-RENDER-START
+    const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
+    /** HTML for the grid, shared by the popup, the dashboard and (copied) the live dashboard. */
+function renderHolidayHtml(view, { compact = false } = {}) {
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const k = (n) => (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n));
+  let html = "";
+  for (const g of view.groups) {
+    html += `<div class="hol-group"><h3>${esc(g.label)}</h3>`;
+    if (g.picks.length) {
+      html += `<ol class="hol-picks">` + g.picks.map((p) => `<li><strong>${esc(p.name)}</strong>, ${esc(p.label)}: ${inr(p.total)} incl. taxes</li>`).join("") + `</ol>`;
+    }
+    if (!compact) {
+      html += `<div class="hol-scroll"><table class="hol-grid"><thead><tr><th>Hotel</th>` + view.nights.map((n) => `<th class="${n.past ? "hol-past" : ""}">${esc(n.label)}</th>`).join("") + `</tr></thead><tbody>`;
+      for (const r of g.rows) {
+        html += `<tr><th><a href="${esc(r.cleartripUrl)}" target="_blank" rel="noopener">${esc(r.name)}</a><small>${esc(r.place)}${r.note ? " · " + esc(r.note) : ""}</small></th>`;
+        for (const c of r.cells) {
+          if (c.state === "ok") {
+            const tip = `${inr(c.price)} + ${inr(c.tax)} taxes${c.room ? ", " + c.room : ""}${c.meals ? ", " + c.meals : ""}${c.low && c.low < c.total ? ", lowest seen " + inr(c.low) : ""}`;
+            html += `<td class="hol-ok${c.best ? " hol-best" : ""}${c.past ? " hol-past" : ""}" title="${esc(tip)}"><a href="${esc(c.mmtUrl)}" target="_blank" rel="noopener">₹${k(c.total)}</a>${c.meals ? '<span class="hol-bf">BF</span>' : ""}<a class="hol-ct" href="${esc(c.cleartripUrl)}" target="_blank" rel="noopener">Cleartrip</a></td>`;
+          } else if (c.state === "sold_out") html += `<td class="hol-na${c.past ? " hol-past" : ""}">Full</td>`;
+          else html += `<td class="hol-na${c.past ? " hol-past" : ""}">…</td>`;
+        }
+        html += `</tr>`;
+      }
+      html += `</tbody></table></div>`;
+    }
+    html += `</div>`;
+  }
+  return html;
+}
+    // HOLIDAY-RENDER-END
+    async function loadHoliday() {
+      try {
+        const resp = await fetch("./holiday.json?t=" + Date.now(), { cache: "no-store" });
+        if (!resp.ok) return;
+        const v = await resp.json();
+        const last = new Date(v.nights[v.nights.length - 1].night + "T00:00:00Z").getTime() + 86400000;
+        if (Date.now() > last + 86400000) return; // holiday over, keep the page as it was
+        const el = document.getElementById("holiday-live");
+        el.innerHTML = `<h2>Holiday watch, ${v.nights[0].label} to ${v.nights[v.nights.length - 1].label}</h2>
+          <p class="td-meta">${v.coverage.checked} of ${v.coverage.total} hotel-nights priced, last check ${v.lastCheckedAt ? new Date(v.lastCheckedAt).toLocaleString("en-IN") : "never"}. MakeMyTrip prices per night for 2 adults, taxes included; the Cleartrip link under each price opens that night for booking. Green = that hotel's cheapest night. BF = breakfast.</p>
+          ${renderHolidayHtml(v)}`;
+        el.classList.remove("hidden");
+      } catch (e) { /* no holiday.json yet */ }
+    }
+
     async function main() {
       loadDrops();
+      loadHoliday();
       let data;
       try {
         const resp = await fetch("./data.json?t=" + Date.now(), { cache: "no-store" });
